@@ -1,0 +1,30 @@
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+terraform.tfvars
+*.auto.tfvars
+
+# Python
+__pycache__/
+.venv/
+venv/
+
+# Credentials and local configuration
+.env
+.env.*
+*.pem
+*.key
+.aws/
+kubeconfig
+inventory.ini
+
+# Node
+node_modules/
+npm-debug.log*
+
+# OS/editor
+.DS_Store
+*.swp

@@ -1,0 +1,72 @@
+pipeline {
+  agent any
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+  }
+
+  environment {
+    IMAGE_NAME = 'YOUR_REGISTRY_NAMESPACE/devops-demo'
+    IMAGE_TAG  = "${BUILD_NUMBER}"
+  }
+
+  stages {
+    stage('Checkout') {
+      steps { checkout scm }
+    }
+
+    stage('Test') {
+      steps {
+        dir('projects/cicd-containers-configuration-management/app') {
+          sh 'node --test'
+        }
+      }
+    }
+
+    stage('Build image') {
+      steps {
+        dir('projects/cicd-containers-configuration-management') {
+          sh 'docker build -t $IMAGE_NAME:$IMAGE_TAG .'
+        }
+      }
+    }
+
+    stage('Push image') {
+      when { branch 'main' }
+      steps {
+        withCredentials([usernamePassword(
+          credentialsId: 'container-registry',
+          usernameVariable: 'REGISTRY_USER',
+          passwordVariable: 'REGISTRY_TOKEN'
+        )]) {
+          sh '''
+            set +x
+            echo "$REGISTRY_TOKEN" | docker login -u "$REGISTRY_USER" --password-stdin
+            docker push "$IMAGE_NAME:$IMAGE_TAG"
+            docker logout
+          '''
+        }
+      }
+    }
+
+    stage('Deploy to Kubernetes') {
+      when { branch 'main' }
+      steps {
+        input message: 'Deploy this image to the configured learning cluster?', ok: 'Deploy'
+        dir('projects/cicd-containers-configuration-management') {
+          sh '''
+            kubectl set image deployment/devops-demo web="$IMAGE_NAME:$IMAGE_TAG"
+            kubectl rollout status deployment/devops-demo --timeout=120s
+          '''
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      sh 'docker image prune -f || true'
+    }
+  }
+}

@@ -1,0 +1,23 @@
+---
+- name: Prepare Ubuntu application hosts
+  hosts: app_servers
+  become: true
+  tasks:
+    - name: Refresh apt package metadata
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install baseline packages
+      ansible.builtin.apt:
+        name:
+          - curl
+          - ca-certificates
+          - nginx
+        state: present
+
+    - name: Ensure nginx is enabled and running
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: true

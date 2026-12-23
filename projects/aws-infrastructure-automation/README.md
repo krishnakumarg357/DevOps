@@ -136,7 +136,13 @@ cd DevOps/projects/aws-infrastructure-automation
 
 ### Step 2 — Configure Terraform variables
 
-Create a local `terraform/terraform.tfvars` file:
+Copy the example file and edit it locally (the real file is excluded from Git):
+
+```bash
+cp terraform/terraform.tfvars.example terraform/terraform.tfvars
+```
+
+Then edit `terraform/terraform.tfvars`:
 
 ```hcl
 aws_region   = "ap-south-1"

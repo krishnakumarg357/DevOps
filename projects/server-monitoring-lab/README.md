@@ -570,6 +570,78 @@ The log drilldown view shows logs. Import a metrics dashboard to see CPU, memory
 
 The current [Node Exporter Full dashboard](https://grafana.com/grafana/dashboards/12515-node-exporter-full/) includes updates over the older dashboard ID 1860. After import, check that the panels show metric data for the six VM targets.
 
+## Dashboard design examples for Cloud and DevOps work
+
+A dashboard is most useful when it answers one operator question quickly. Start with an overview, then create a focused dashboard for a cluster, database, or delivery pipeline. Use variables such as `host`, `cluster`, `namespace`, and `environment` so one dashboard can filter a larger system.
+
+### Example visual layout
+
+The image below is a **design mockup with made-up sample values**, not a screenshot of the lab's live data. It shows a useful arrangement: health cards at the top, host trends and status in the middle, then Kubernetes and database panels below.
+
+![Illustrative Cloud and DevOps monitoring dashboard mockup](docs/monitoring-dashboard-design-example.jpg)
+
+### Dashboard templates to build
+
+| Dashboard | Top row | Main panels | Useful filters | Data needed |
+|---|---|---|---|---|
+| **Linux fleet overview** | Hosts up, CPU, memory, root disk, active alerts | CPU and memory by host, host availability, disk use, network traffic, recent error logs | `host`, time range | Node Exporter, Prometheus, Alloy, Loki. This matches the current six-VM lab. |
+| **Kubernetes cluster health** | Nodes ready, pods running/pending/failed, unavailable replicas, active alerts | Pod restarts, CPU and memory against requests/limits, deployment desired vs available replicas, API server errors and latency, persistent volume use | `cluster`, `namespace`, `node`, workload | Kubernetes metrics from kubelet/cAdvisor and kube-state-metrics, collected by a Prometheus Kubernetes monitoring stack. |
+| **Database health** | Instance status, connections used, query latency, storage remaining | Query/transaction rate, p95 latency, connection pool, cache hit ratio, disk/IOPS, replication lag, lock waits, database error logs | `environment`, database, instance | A database exporter such as PostgreSQL or MySQL exporter, or cloud-provider metrics for a managed database. Available metrics depend on the database engine and configuration. |
+| **CI/CD delivery** | Builds running, queue length, success rate, deployments today | Build duration, failure trend, queue age, agent availability, deployment and rollback events, Jenkins errors | `job`, branch, environment | Jenkins Prometheus metrics plugin or an exporter, plus Jenkins/system logs in Loki. |
+| **AWS service overview** | EC2 status, load balancer target health, RDS status, EKS cluster health, active alarms | EC2 CPU/network, ALB requests and 5xx errors, RDS connections and free storage, EKS node/pod health, CloudWatch log errors | `account`, `region`, service, cluster | CloudWatch metrics and logs; Prometheus and exporters for workloads that expose Prometheus metrics. |
+
+### A practical layout for each dashboard
+
+1. **Top row — current health:** use a few large stat panels for availability, error rate, latency, or resource use. Give each panel a clear unit and threshold.
+2. **Second row — trends:** use time-series charts to show how the important values changed over the selected time range.
+3. **Third row — breakdown:** show which host, namespace, database, service, or pipeline is causing the largest change.
+4. **Bottom row — investigation:** show recent errors or events from Loki, filtered to the same service or host.
+5. **Add filters:** let the viewer choose a host, cluster, namespace, database, environment, or time range. Keep the filter names consistent across dashboards.
+
+Use consistent colors: green for healthy, amber for a threshold that needs attention, and red for a failure. Use one panel for one question. Put units in the panel configuration (`percent`, `bytes`, `requests/sec`, `milliseconds`) so a viewer does not have to guess what a number means.
+
+### Example metrics for future dashboards
+
+These are panel ideas. They require the relevant exporter or cloud integration to be installed; they do not all exist in the current six-VM lab.
+
+| Area | Example measurements |
+|---|---|
+| Linux host | `up`, CPU busy percent, memory available, filesystem free percent, network receive/transmit bytes per second, system load |
+| Kubernetes | Node Ready, pod phase counts, container restarts, deployment replica availability, CPU/memory usage and requests, API server request rate and errors |
+| Database | Active/max connections, query rate, p95 query latency, replication delay, free storage, cache hit ratio, deadlocks or lock waits |
+| CI/CD | Build success/failure counts, build duration, queue depth, deployment frequency, rollback count, agent availability |
+| AWS | EC2 status checks and CPU, ALB request count and target 5xx, RDS connections/free storage, EKS node and pod health, CloudWatch alarm state |
+
+### Ready-to-use PromQL panel examples for this lab
+
+Create a panel in Grafana, select **Prometheus**, and paste one query below. Set the panel visualization and unit as shown. These queries use the `nodes` job and labels from this guide.
+
+| Panel | PromQL | Visualization / unit |
+|---|---|---|
+| Nodes currently reachable | `sum(up{job="nodes"})` | Stat / count; expected `6` |
+| Fleet availability | `100 * avg(up{job="nodes"})` | Stat / percent |
+| CPU busy by host | `100 * (1 - avg by (host) (rate(node_cpu_seconds_total{job="nodes",mode="idle"}[5m])))` | Time series / percent |
+| Available memory by host | `node_memory_MemAvailable_bytes{job="nodes"} / 1024^3` | Time series / gibibytes |
+| Root filesystem used by host | `100 * (1 - node_filesystem_avail_bytes{job="nodes",mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{job="nodes",mountpoint="/",fstype!~"tmpfs|overlay"})` | Gauge or time series / percent |
+| Network receive by host | `sum by (host) (rate(node_network_receive_bytes_total{job="nodes",device!="lo"}[5m]))` | Time series / bytes per second |
+
+For the fleet overview, place the two Stat panels first, then CPU and memory trends, then filesystem and network charts. Add a dashboard variable for `host` so the viewer can choose one VM or all six. If a panel is empty, first confirm its metric exists in Prometheus by searching for the metric name in Grafana Explore.
+
+### Example queries for future platforms
+
+These metric names need the listed integration and are **not** supplied by Node Exporter alone. They are examples to adapt after the platform metrics are installed.
+
+| Platform | Example query | Source |
+|---|---|---|
+| Kubernetes pod restarts in 15 minutes | `sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[15m]))` | kube-state-metrics |
+| Kubernetes unavailable deployment replicas | `sum by (namespace, deployment) (kube_deployment_status_replicas_unavailable)` | kube-state-metrics |
+| Kubernetes node Ready state | `kube_node_status_condition{condition="Ready",status="true"}` | kube-state-metrics |
+| PostgreSQL active connections (exporter-specific) | `sum(pg_stat_activity_count)` | PostgreSQL Prometheus exporter |
+
+The Kubernetes and database exporter metric names can vary with exporter version and configuration. Check the target's `/metrics` page and use the metric names that it actually exposes. For a database dashboard, pair resource metrics with application request latency and database logs; a database's CPU graph by itself does not explain slow queries.
+
+For an incident, put the metric and logs on the same host or service filter and time range. A CPU rise can show **when** a problem began; a nearby log entry may explain **what** happened. This combination helps the operator form a cause to investigate, but the dashboard alone does not prove the cause.
+
 ## 6. Optional: add alerts
 
 Alerts are not required for metrics and logs collection. Once the dashboard works, create a Grafana alert for a VM that goes down using this Prometheus expression:

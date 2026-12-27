@@ -149,7 +149,7 @@ After starting the agent, open **CloudWatch → Metrics → CWAgent** and check 
 
 Choose either path based on the question you want to answer:
 
-- **Prometheus metrics in Grafana:** create an AMP managed scraper for your EKS cluster. The EKS cluster's endpoint access must include private access, and the managed scraper needs the cluster VPC networking prerequisites. The scraper sends Prometheus metrics to AMP without you operating a scraper VM.
+- **Prometheus metrics in Grafana:** create an AMP managed scraper for your EKS cluster. The cluster endpoint must include private access, VPC DNS must be enabled, and the scraper needs at least two cluster subnets in two Availability Zones. The scraper sends Prometheus metrics to AMP without you operating a scraper VM.
 - **AWS container telemetry:** install the Amazon CloudWatch Observability EKS add-on to collect Container Insights metrics/logs (and optional application signals) into CloudWatch.
 
 You can use both paths when you need both Prometheus queries and CloudWatch logs/Container Insights. Avoid enabling duplicate collections until you know which metrics each path produces. EKS clusters, worker nodes, and telemetry ingestion can incur charges.

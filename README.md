@@ -8,6 +8,7 @@ Hands-on projects demonstrating AWS infrastructure provisioning, Infrastructure 
 |---|---|---|
 | [AWS Infrastructure Provisioning & Automation](projects/aws-infrastructure-automation/README.md) | AWS networking and compute with Terraform; Python/Boto3 automation; Jenkins-controlled infrastructure changes | AWS, Terraform, IAM, VPC, EC2, S3, Python, Boto3, Jenkins |
 | [CI/CD, Containers & Configuration Management](projects/cicd-containers-configuration-management/README.md) | Jenkins delivery pipeline, Docker image build, Kubernetes deployment and Ansible host configuration | Git, Jenkins, Docker, Kubernetes, Ansible, Linux |
+| [VM Server Monitoring Lab](projects/server-monitoring-lab/README.md) | Monitor Linux VM metrics and system logs in a VMware lab | Grafana, Prometheus, Loki, Alloy, Node Exporter, Docker Compose |
 
 ## Project architecture diagrams
 

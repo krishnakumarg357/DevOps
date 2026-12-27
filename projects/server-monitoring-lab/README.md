@@ -1,0 +1,593 @@
+# Project 03 — Linux Server Monitoring Lab
+
+[![Grafana](https://img.shields.io/badge/visualization-Grafana-orange)](https://grafana.com/oss/grafana/) [![Prometheus](https://img.shields.io/badge/metrics-Prometheus-orange)](https://prometheus.io/) [![Loki](https://img.shields.io/badge/logs-Loki-blue)](https://grafana.com/oss/loki/) [![Alloy](https://img.shields.io/badge/agent-Grafana%20Alloy-orange)](https://grafana.com/oss/alloy/)
+
+Build a small monitoring system for six Linux VMs. Run Grafana, Prometheus, and Loki in Docker on a Linux Mint machine. Install Node Exporter on each VM to send system metrics to Prometheus. Install Grafana Alloy on each VM to send system journal logs to Loki. Use Grafana to explore metrics and logs.
+
+**Who this guide is for:** beginners who want to learn server monitoring in a VMware lab. Each section explains what to do, where to run the commands, and how to confirm the result.
+
+**Learning outcomes**
+
+- Explain how metrics and logs travel from a Linux VM to Grafana.
+- Run Grafana, Prometheus, and Loki with Docker Compose.
+- Install Node Exporter and Grafana Alloy as system services.
+- Configure Prometheus scrape targets and Grafana data sources.
+- Search logs with LogQL and query metrics with PromQL.
+- Troubleshoot common connection, service, and file-permission problems.
+
+**Lab status:** The Mint monitoring host is `192.168.100.1` on VMware `vmnet8`. Prometheus showed all six VM targets UP, and the Loki view showed logs for all six hosts. The Node Exporter metrics dashboard import is covered in Step 5.
+
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+  subgraph HOST["Linux Mint monitoring host · 192.168.100.1"]
+    G["Grafana · :3000"]
+    P["Prometheus · :9090"]
+    L["Loki · :3100"]
+    G --> P
+    G --> L
+  end
+  subgraph VMS["Six Linux VMs · VMware 192.168.100.0/24"]
+    N1["Node Exporter · :9100"]
+    A1["Grafana Alloy"]
+    N2["Node Exporter · :9100"]
+    A2["Grafana Alloy"]
+    NN["... four more VMs"]
+  end
+  N1 -->|"host metrics"| P
+  N2 -->|"host metrics"| P
+  A1 -->|"system journal logs"| L
+  A2 -->|"system journal logs"| L
+  NN --> P
+  NN --> L
+```
+
+Prometheus polls Node Exporter every 15 seconds. Alloy reads each VM's system journal and pushes log entries to Loki. Grafana reads both data sources. Grafana, Prometheus, and Loki run as Docker containers on Mint; the agents run as Linux services on the VMs.
+
+## Lab machines
+
+| Machine | Host label | IP address | OS noted during setup |
+|---|---|---:|---|
+| CentOS 1 | `centos-1` | `192.168.100.11` | CentOS Stream |
+| CentOS 2 | `centos-2` | `192.168.100.12` | CentOS Stream |
+| Sonar | `sonar` | `192.168.100.21` | Ubuntu 26.04 |
+| Jenkins | `jenkins` | `192.168.100.22` | Ubuntu |
+| Nexus | `nexus` | `192.168.100.23` | Linux VM |
+| Ubuntu-Node-3 | `node-1` | `192.168.100.24` | Ubuntu |
+| Monitoring host | `mint-monitor` | `192.168.100.1` | Linux Mint, VMware `vmnet8` |
+
+Use each VM's **host label** exactly as shown in the Prometheus and Loki examples. The monitoring host address for this lab is `192.168.100.1`, not the Mint Wi-Fi address.
+
+## Requirements
+
+- A Linux Mint monitoring host with Docker Engine and the Docker Compose plugin installed.
+- Six Linux VMs connected to the same VMware `192.168.100.0/24` network.
+- `curl` and `tar` on the VMs for the Node Exporter install.
+- Internet access from the Linux VMs to install Node Exporter and Alloy.
+- `sudo` access on each VM.
+
+## 1. Create the monitoring stack on Mint
+
+Open a terminal on Mint and create the project folder:
+
+```bash
+mkdir -p ~/monitoring/provisioning/datasources
+cd ~/monitoring
+```
+
+Create a private local file for the Grafana admin password. Do not add `.env` to GitHub.
+
+```bash
+umask 077
+printf 'GF_SECURITY_ADMIN_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env
+```
+
+To see the generated password when you need to sign in:
+
+```bash
+cat ~/monitoring/.env
+```
+
+### Docker Compose file
+
+Create `~/monitoring/docker-compose.yml`:
+
+```yaml
+services:
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom-data:/prometheus
+    ports:
+      - "192.168.100.1:9090:9090"
+
+  loki:
+    image: grafana/loki:latest
+    container_name: loki
+    restart: unless-stopped
+    command: -config.file=/etc/loki/loki-config.yaml
+    volumes:
+      - ./loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "192.168.100.1:3100:3100"
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "192.168.100.1:3000:3000"
+    depends_on:
+      - prometheus
+      - loki
+
+volumes:
+  prom-data:
+  loki-data:
+  grafana-data:
+```
+
+The ports bind to Mint's VMware `vmnet8` address. This lets the lab VMs reach the services through that interface. Prometheus and Loki do not have built-in login in this example, so keep these ports on the lab network.
+
+### Prometheus configuration
+
+Create `~/monitoring/prometheus.yml`:
+
+```yaml
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - localhost:9090
+
+  - job_name: nodes
+    static_configs:
+      - targets:
+          - 192.168.100.11:9100
+        labels:
+          host: centos-1
+
+      - targets:
+          - 192.168.100.12:9100
+        labels:
+          host: centos-2
+
+      - targets:
+          - 192.168.100.21:9100
+        labels:
+          host: sonar
+
+      - targets:
+          - 192.168.100.22:9100
+        labels:
+          host: jenkins
+
+      - targets:
+          - 192.168.100.23:9100
+        labels:
+          host: nexus
+
+      - targets:
+          - 192.168.100.24:9100
+        labels:
+          host: node-1
+```
+
+Prometheus runs inside a container. Its `localhost:9090` target points to the Prometheus container itself. The six other targets point to Node Exporter on the VMs.
+
+### Loki configuration
+
+Create `~/monitoring/loki-config.yaml`:
+
+```yaml
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  retention_period: 168h
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+```
+
+This lab config keeps logs for seven days (`168h`) in a single-node filesystem store. Increase the retention only after checking the VM has enough disk space.
+
+### Grafana data sources
+
+Create `~/monitoring/provisioning/datasources/ds.yaml`:
+
+```yaml
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+```
+
+Make the config files readable by the containers, then start the stack:
+
+```bash
+cd ~/monitoring
+chmod 755 provisioning provisioning/datasources
+chmod 644 prometheus.yml loki-config.yaml provisioning/datasources/ds.yaml
+docker compose config
+docker compose up -d
+docker compose ps
+```
+
+Expected containers: `grafana`, `prometheus`, and `loki`, all with status `Up`.
+
+Check Loki from Mint:
+
+```bash
+curl http://192.168.100.1:3100/ready
+```
+
+Open Grafana at [http://192.168.100.1:3000](http://192.168.100.1:3000) and sign in with username `admin` and the password in `~/monitoring/.env`.
+
+## 2. Install Node Exporter on every VM
+
+Run the following block on **each of the six VMs**. It works on Ubuntu and CentOS Stream on `x86_64` Linux. Node Exporter exposes host metrics on port `9100`.
+
+```bash
+VERSION=$(curl -fsSL https://api.github.com/repos/prometheus/node_exporter/releases/latest \
+  | sed -n 's/.*"tag_name": "v\([^"]*\)".*/\1/p')
+test -n "$VERSION" || { echo "Could not read the Node Exporter version"; exit 1; }
+
+WORKDIR=$(mktemp -d)
+cd "$WORKDIR"
+curl -fL -o node_exporter.tar.gz \
+  "https://github.com/prometheus/node_exporter/releases/download/v${VERSION}/node_exporter-${VERSION}.linux-amd64.tar.gz"
+tar -xzf node_exporter.tar.gz
+
+sudo install -m 0755 \
+  "node_exporter-${VERSION}.linux-amd64/node_exporter" \
+  /usr/local/bin/node_exporter
+
+if ! id node_exporter >/dev/null 2>&1; then
+  sudo useradd --no-create-home --shell /sbin/nologin node_exporter
+fi
+
+sudo tee /etc/systemd/system/node_exporter.service >/dev/null <<'EOF'
+[Unit]
+Description=Prometheus Node Exporter
+After=network-online.target
+
+[Service]
+User=node_exporter
+ExecStart=/usr/local/bin/node_exporter
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now node_exporter
+curl -fsS http://127.0.0.1:9100/metrics | head -n 3
+```
+
+The final command should print Prometheus metric lines. If you see a `curl: (23)` after three lines, that can be from `head` closing the output pipe; the service can still be running. Check it with:
+
+```bash
+sudo systemctl status node_exporter --no-pager
+```
+
+### Allow Prometheus to scrape each VM
+
+On an Ubuntu VM using UFW:
+
+```bash
+sudo ufw allow from 192.168.100.1 to any port 9100 proto tcp
+```
+
+On a CentOS VM using firewalld:
+
+```bash
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.168.100.1/32" port port="9100" protocol="tcp" accept'
+sudo firewall-cmd --reload
+```
+
+These rules allow the Mint monitoring host to connect to Node Exporter. Apply only the firewall command used by that VM.
+
+## 3. Install Grafana Alloy on every VM
+
+Alloy reads each VM's systemd journal and sends those log entries to Loki at `192.168.100.1:3100`. Install Alloy on every VM, then use that VM's hostname in its config.
+
+### Ubuntu install
+
+Run on Ubuntu VMs:
+
+```bash
+sudo mkdir -p /etc/apt/keyrings
+sudo wget -O /etc/apt/keyrings/grafana.asc https://apt.grafana.com/gpg-full.key
+sudo chmod 644 /etc/apt/keyrings/grafana.asc
+echo "deb [signed-by=/etc/apt/keyrings/grafana.asc] https://apt.grafana.com stable main" \
+  | sudo tee /etc/apt/sources.list.d/grafana.list
+sudo apt-get update
+sudo apt-get install -y alloy
+```
+
+### CentOS Stream install
+
+Run on CentOS Stream VMs:
+
+```bash
+wget -q -O /tmp/grafana.gpg https://rpm.grafana.com/gpg.key
+sudo rpm --import /tmp/grafana.gpg
+
+sudo tee /etc/yum.repos.d/grafana.repo >/dev/null <<'EOF'
+[grafana]
+name=grafana
+baseurl=https://rpm.grafana.com
+repo_gpgcheck=1
+enabled=1
+gpgcheck=1
+gpgkey=https://rpm.grafana.com/gpg.key
+sslverify=1
+EOF
+
+sudo dnf install -y alloy
+```
+
+### Configure Alloy on each VM
+
+The table's hostname labels are `centos-1`, `centos-2`, `sonar`, `jenkins`, `nexus`, and `node-1`. Check `hostname -s` first. If it matches the table, the following command uses it automatically:
+
+```bash
+HOST_LABEL=$(hostname -s)
+echo "Alloy host label: $HOST_LABEL"
+
+sudo tee /etc/alloy/config.alloy >/dev/null <<EOF
+loki.source.journal "journal" {
+  forward_to = [loki.write.default.receiver]
+  labels = {
+    job = "journal",
+    host = "${HOST_LABEL}",
+  }
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://192.168.100.1:3100/loki/api/v1/push"
+  }
+}
+EOF
+
+sudo usermod -aG adm,systemd-journal alloy
+sudo systemctl enable --now alloy
+sudo systemctl restart alloy
+sudo systemctl status alloy --no-pager
+```
+
+If the hostname printed by `hostname -s` differs from the table, edit the `host =` value in `/etc/alloy/config.alloy` to the table's host label. Alloy needs journal-reading group access. The config above ships the system journal; application logs stored only in separate files need an additional Alloy file source.
+
+## 4. Verify metrics and logs
+
+### Check all Prometheus targets
+
+Open [Prometheus Targets](http://192.168.100.1:9090/targets). You should see the Prometheus target and six entries under `nodes` as `UP`.
+
+You can also run this query in Prometheus:
+
+```promql
+up
+```
+
+Expected: one Prometheus series with value `1` and six `nodes` series with value `1`.
+
+### Check logs in Grafana
+
+1. Open Grafana and choose **Explore**.
+2. Select the **Loki** data source.
+3. Enter this LogQL query:
+
+   ```logql
+   {job="journal"}
+   ```
+
+4. Filter one VM by its host label, for example:
+
+   ```logql
+   {host="jenkins"}
+   ```
+
+Replace `jenkins` with `centos-1`, `centos-2`, `sonar`, `nexus`, or `node-1` to view another VM. Confirm each of the six labels appears in Loki's label browser.
+
+## 5. Import a Node Exporter metrics dashboard
+
+The log drilldown view shows logs. Import a metrics dashboard to see CPU, memory, filesystem, network, and system graphs.
+
+1. In Grafana, open **Dashboards**.
+2. Choose **New → Import**.
+3. Enter dashboard ID **12515** for **Node Exporter Full**.
+4. Select the **Prometheus** data source.
+5. Click **Import**.
+6. Select the `nodes` job in the dashboard's job selector. Use its instance or host selector to choose one VM or all VMs.
+
+The current [Node Exporter Full dashboard](https://grafana.com/grafana/dashboards/12515-node-exporter-full/) includes updates over the older dashboard ID 1860. After import, check that the panels show metric data for the six VM targets.
+
+## 6. Optional: add alerts
+
+Alerts are not required for metrics and logs collection. Once the dashboard works, create a Grafana alert for a VM that goes down using this Prometheus expression:
+
+```promql
+up{job="nodes"} == 0
+```
+
+For a root filesystem usage alert above 85%, this PromQL expression returns matching nodes:
+
+```promql
+(1 - node_filesystem_avail_bytes{job="nodes",mountpoint="/",fstype!~"tmpfs|overlay"}
+  / node_filesystem_size_bytes{job="nodes",mountpoint="/",fstype!~"tmpfs|overlay"}) * 100 > 85
+```
+
+In Grafana, open **Alerting → Alert rules → New alert rule**, select Prometheus, enter the expression, and choose an evaluation interval and notification contact point. A contact point is required to deliver notifications.
+
+## 7. Start and stop the stack
+
+On Mint, from `~/monitoring`:
+
+```bash
+docker compose ps
+docker compose up -d
+docker compose stop
+docker compose start
+```
+
+Docker is enabled to start at boot. If Docker is inactive after a reboot:
+
+```bash
+sudo systemctl start docker
+cd ~/monitoring
+docker compose up -d
+docker compose ps
+```
+
+Prometheus, Loki, and Grafana data are stored in Docker named volumes. Back up the monitoring VM or the named volumes before removing the stack. Do not run `docker compose down -v` unless you intend to delete the stored monitoring data.
+
+## Troubleshooting
+
+### A container is stopped or restarting
+
+On Mint:
+
+```bash
+cd ~/monitoring
+docker compose ps -a
+docker compose logs --tail=50 prometheus loki grafana
+```
+
+If Docker is inactive, start it and then run `docker compose up -d` as shown above.
+
+### Grafana does not open
+
+Check the container and use the VMnet8 address:
+
+```bash
+cd ~/monitoring
+docker compose ps
+curl -I http://192.168.100.1:3000
+```
+
+A `302` response with `Location: /login` means Grafana is responding. The `127.0.0.1` URL may fail because the Compose file binds Grafana to `192.168.100.1`.
+
+### A Prometheus target is DOWN
+
+On the VM, check Node Exporter:
+
+```bash
+sudo systemctl status node_exporter --no-pager
+curl -fsS http://127.0.0.1:9100/metrics | head -n 3
+```
+
+From Mint, test the VM's target address, for example:
+
+```bash
+curl -fsS http://192.168.100.22:9100/metrics | head -n 3
+```
+
+Check the VM's firewall rule and confirm the target IP in `~/monitoring/prometheus.yml`.
+
+### Loki returns no logs for a host
+
+First select **Loki** as the Grafana data source. On the VM, check Alloy and its journal access:
+
+```bash
+sudo systemctl status alloy --no-pager -l
+sudo journalctl -u alloy -n 40 --no-pager
+id alloy
+curl -sS http://192.168.100.1:3100/ready
+```
+
+Confirm the `host` label in `/etc/alloy/config.alloy` matches the label used by the LogQL query. For example, `host = "nexus"` must be queried with `{host="nexus"}`.
+
+### Prometheus or Loki cannot read its config
+
+On Mint:
+
+```bash
+cd ~/monitoring
+chmod 644 prometheus.yml loki-config.yaml provisioning/datasources/ds.yaml
+chmod 755 provisioning provisioning/datasources
+docker compose up -d
+```
+
+## Files to commit to GitHub
+
+Commit the documentation and non-secret service configuration. Keep `.env` out of GitHub.
+
+```text
+README.md
+docker-compose.yml
+prometheus.yml
+loki-config.yaml
+provisioning/datasources/ds.yaml
+.gitignore
+```
+
+Suggested `.gitignore`:
+
+```gitignore
+.env
+```
+
+Before pushing, check that `.env` is not staged:
+
+```bash
+git status --short
+```
+
+## References
+
+- [Grafana Alloy installation for Linux](https://grafana.com/docs/alloy/latest/set-up/install/linux/)
+- [Grafana Alloy systemd journal source](https://grafana.com/docs/alloy/latest/reference/components/loki/loki.source.journal/)
+- [Node Exporter Full dashboard](https://grafana.com/grafana/dashboards/12515-node-exporter-full/)

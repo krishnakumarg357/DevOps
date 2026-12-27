@@ -45,6 +45,121 @@ flowchart LR
 
 Prometheus polls Node Exporter every 15 seconds. Alloy reads each VM's system journal and pushes log entries to Loki. Grafana reads both data sources. Grafana, Prometheus, and Loki run as Docker containers on Mint; the agents run as Linux services on the VMs.
 
+## What each tool does
+
+Think of monitoring as answering three questions: **Is the machine healthy? What changed? Where can I see the evidence?** This stack uses numeric measurements for health and text logs for events.
+
+| Tool | Plain-language job | Example |
+|---|---|---|
+| **Node Exporter** | Reads operating-system measurements on one Linux VM and exposes them at `/metrics`. | CPU time, available memory, filesystem space, network bytes. |
+| **Prometheus** | Visits each Node Exporter endpoint every 15 seconds and stores the returned numeric measurements as time series. | “How much free disk space did `jenkins` have over the last hour?” |
+| **Grafana Alloy** | Runs on each VM, reads its systemd journal, and sends log entries to Loki. | Service starts, SSH events, system errors, package updates. |
+| **Loki** | Stores logs from the VMs and lets you search them with labels and LogQL. | “Show journal lines from Jenkins containing `error`.” |
+| **Grafana** | The web interface for exploring and visualizing data from Prometheus and Loki. | Compare host metrics, search logs, view dashboards, and create alerts. |
+| **Docker Compose** | Starts and manages Grafana, Prometheus, and Loki together on Mint. | Start the stack with `docker compose up -d`. |
+
+Prometheus and Loki store different kinds of information. A **metric** is a number with a name, labels, and timestamps, such as free bytes on a filesystem. A **log** is a timestamped text event, such as “Jenkins service started.” Metrics are useful for seeing trends and measuring thresholds. Logs help explain events around a change or problem. Grafana can show both so an operator can compare them.
+
+Node Exporter reports the Linux host's health. It does not automatically report whether Jenkins builds are succeeding or whether SonarQube scans are healthy. Application-level monitoring needs the application's metrics endpoint, a plugin, or another exporter.
+
+## Why monitor servers?
+
+Monitoring helps a lab operator:
+
+- Notice a server or exporter has stopped responding.
+- Find growing CPU, memory, or disk use before it causes an outage.
+- Compare machines and learn which resources a service uses.
+- Investigate an incident by checking metrics and logs for the same host and time range.
+- Check whether a service restarted or reported errors after a deployment or configuration change.
+- Build a record of normal behavior, which makes unusual behavior easier to spot.
+
+Monitoring does not automatically fix a failure. It gives you evidence sooner, helps narrow the cause, and can notify you when a rule is crossed.
+
+## Practical monitoring scenarios
+
+### Scenario 1: Find a VM that stopped responding
+
+In Prometheus, run:
+
+```promql
+up{job="nodes"}
+```
+
+Each VM should return `1`. A value of `0` means Prometheus could not scrape that target on its latest attempt. Check the VM's Node Exporter service, the IP in `prometheus.yml`, and whether the VM firewall allows Mint (`192.168.100.1`) to reach port `9100`.
+
+### Scenario 2: Check whether CPU use is high
+
+This query estimates non-idle CPU percentage over the last five minutes, grouped by host:
+
+```promql
+100 * (1 - avg by (host) (
+  rate(node_cpu_seconds_total{job="nodes",mode="idle"}[5m])
+))
+```
+
+If a host stays high, compare its trend with other hosts. Then check that host's journal for service starts or errors during the same time window. A high reading is a clue to investigate; it is not automatically a problem if the workload is expected.
+
+### Scenario 3: Check memory pressure
+
+This query shows the percentage of memory in use, based on memory not available to Linux:
+
+```promql
+100 * (
+  1 - node_memory_MemAvailable_bytes{job="nodes"}
+      / node_memory_MemTotal_bytes{job="nodes"}
+)
+```
+
+Use it to compare hosts or see whether memory use keeps rising. Linux uses spare memory for cache, so look at `MemAvailable` and the trend instead of treating cached memory alone as a failure.
+
+### Scenario 4: Catch a filling root filesystem
+
+This query reports root filesystem usage as a percentage:
+
+```promql
+100 * (1 -
+  node_filesystem_avail_bytes{job="nodes",mountpoint="/",fstype!~"tmpfs|overlay"}
+  /
+  node_filesystem_size_bytes{job="nodes",mountpoint="/",fstype!~"tmpfs|overlay"}
+)
+```
+
+Use the graph to see whether space is steadily shrinking. If it is, use the host label in Loki to look for package installs, application errors, or other events around the same time. The actual cleanup should happen on the VM after you identify what is using space.
+
+### Scenario 5: Investigate an application or system error
+
+Select **Loki** in Grafana Explore and search Jenkins journal entries containing `error`:
+
+```logql
+{host="jenkins",job="journal"} |= "error"
+```
+
+To search Nexus logs instead, change the host label:
+
+```logql
+{host="nexus",job="journal"} |= "error"
+```
+
+If an application writes logs only to a file and does not send them to the system journal, Alloy needs an additional file source before those lines will appear in Loki.
+
+### Scenario 6: Look for unusual network activity
+
+This query shows receive traffic by network interface, in bytes per second over five minutes:
+
+```promql
+rate(node_network_receive_bytes_total{job="nodes",device!="lo"}[5m])
+```
+
+Use it to compare interfaces or spot a sudden change. It is host network traffic, not a breakdown by application or remote user.
+
+### A simple incident investigation flow
+
+1. Check the host's `up` value to confirm Prometheus is receiving metrics.
+2. Look at CPU, memory, disk, or network graphs around the time the issue began.
+3. In Grafana Explore, select Loki and filter by the same `host` label and time range.
+4. Read nearby log entries for service restarts, errors, or configuration changes.
+5. Fix the cause on the VM, then return to the dashboard and confirm the metric or log behavior changed as expected.
+
 ## Lab machines
 
 | Machine | Host label | IP address | OS noted during setup |
